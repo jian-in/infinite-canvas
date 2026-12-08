@@ -1,6 +1,6 @@
 ---
 title: 交接文档
-description: 接手开发时需要先知道的项目结构、Agent 数据流、当前进度和本机环境
+description: 接手开发时需要先知道的项目结构、Agent 数据流和当前进度
 ---
 
 # 交接文档
@@ -45,40 +45,44 @@ Codex 调工具：服务 /tools/call → SSE 推给网页 → executeCanvasAgent
 外部 MCP：`index.mjs mcp`（stdio）→ 同样走 /tools/call
 ```
 
-服务鉴权：除 `GET /config` 外都要求 `x-canvas-agent-token`（`/events` 用 query 参数 `token`），并且只接受 `127.0.0.1` / `localhost` 的 Host。Token 保存在 `~/.infinite-canvas/codex-agent.json`。
+服务鉴权：除 `GET /config` 外都要求 `x-canvas-agent-token`（`/events` 用 query 参数 `token`），并且只接受 `127.0.0.1` / `localhost` 的 Host。
 
 视频相关的两类工具不要混用：
 
 - **看视频内容**：上游实现的视频分析。后端用 FFmpeg 抽帧（`service/canvas_agent_video.go`，接口 `/api/v1/canvas/video-analysis`）。API 模式的工具叫 `analyze_video`，独立于 `CANVAS_AGENT_TOOLS` 定义；Codex 模式和外部 MCP 里叫 `extract_video_frames`，在 `canvas-agent/index.mjs` 中定义，只在网页连接时声明支持视频（`videoMedia`）才注册。返回的画面只供模型观察，不是画布节点。
-- **把某一帧存成图片节点**：`extract_video_frame`，见下方“当前进度”。
+- **把某一帧存成图片节点**：`save_video_frame`，见下方“当前进度”。
 
 Skill：系统 Skill 文本在 `canvas/agent/skills/*.ts`，`core.ts` 是总规则；后端也有 Skill 存储（`service/agent_skill*.go`）。
 
 ## 当前进度
 
-- 分支 `jian-in/agent-extract-video-frame`，基于上游 `main` 的 `0beced6`。`origin` 指向上游仓库，个人改动推送到自己的 fork。
-- 本分支把 `extract_video_frame` 工具移植到了最新 `main`：从视频节点按首帧、尾帧或指定秒数截取画面，保存为真实图片节点并连回来源视频。API 模式、Codex 模式和外部 MCP 都能调用。涉及文件：
+- 当前改动基于上游 `main` 的 `0beced6`。
+- 本分支把 `save_video_frame` 工具移植到了最新 `main`：从视频节点按首帧、尾帧或指定秒数截取画面，保存为真实图片节点并连回来源视频。API 模式、Codex 模式和外部 MCP 都能调用。涉及文件：
   - `canvas-agent-tools.ts`：工具定义、参数校验、进度文案。
   - `canvas-client-page.tsx`：执行分支。来源视频未就绪（生成中、停止中、已停止、失败、无媒体）时拒绝；截帧或上传期间来源视频被删除、替换或状态变化时，不创建节点，并删除已上传的图片。
   - `canvas-assistant-panel.tsx`：把停止信号传给工具执行。
-  - `utils/canvas-video-frame.ts`：截帧支持取消，有 30 秒总超时和单步 10 秒超时，指定时间超出视频时长时报错。右键菜单的手动截帧也走这个函数，同样受超时限制。
+  - `utils/canvas-video-frame.ts`：截帧支持取消，有 30 秒总超时和单步 10 秒超时，指定时间超出视频时长时报错。手动截帧也走这个函数，同样受超时限制。
   - `skills/core.ts`、`skills/video-extension.ts`：工具说明，并写明它与视频分析工具的分工。
-- 均未实测，验证清单见 `docs/progress/pending-test.md`。按 `AGENTS.md`，语法检查和构建也未执行。
+- Agent Skill 已补充按画面找帧流程。先用对应模式的分析工具粗定位，再缩小时间范围细看。按观察到的近似时间调用 `save_video_frame`，短动作或多个候选可让用户挑选。分析不可用时提示用户指定时间或选择首尾帧。API 模式的 `canvas-agent-runtime.ts` 同步补充引导，沿用现有工具与执行逻辑。
+- 手动截帧新增两个入口，共用 `canvas-client-page.tsx` 的 `captureVideoNodeFrame`。视频节点悬停工具栏的相机按钮读取节点播放器的时间，截完选中新图片并打开编辑面板。全屏视频预览中的相机按钮先暂停再读取预览播放器的时间，节点在来源视频右侧避开已有节点并连回来源。预览保持打开，可连续截帧，无需进入图片编辑面板。手动截取当前帧统一命名为“视频标题 Xs 截帧”。
+- 手动截帧通过 `resolveMediaUrl` 读取媒体，首帧和尾帧无需获取画布播放器时间。执行函数接受仅有 `storageKey` 的来源，悬停、右键和预览入口当前仍依赖 `metadata.content`，仅有 `storageKey` 时的入口可用性待确认。同一时间只允许一次手动截帧，进行中再点会提示稍候；截帧返回时来源视频已删除，则删除已上传的图片，不创建节点。手动路径仍未像 `save_video_frame` 那样拦截生成中或失败的视频。原生全屏下 antd 提示可能被遮住，看不到截帧结果。
+- Agent 通过 `get_generation_config.videoFrameReferences` 判断首尾帧能力。`generate_video` 绑定的图片必须在 `sourceNodeIds`，成功结果回传已绑定的 `firstFrameNodeId` 和 `lastFrameNodeId`。`save_video_frame` 可在目标时间附近挑选清晰帧，按秒指定时图片标题和结果的 `timeSeconds` 都取截帧函数返回的时间。默认仍用硬切，同机位续接和两段间过渡可绑定首尾帧。`skills/video.ts` 的续写规则与续写 Skill 一致，仅在把视频节点作为生成参考时要求模型支持视频参考。
+- 手动续写可从右键菜单用尾帧开始，也可从全屏预览用当前帧开始。两者都会创建视频草稿并打开编辑面板，由用户填写提示词后发起生成。模型支持时绑定首帧，否则将截图作为参考图。
+- 截帧图片在 metadata 中保存 `frameSourceNodeId`、`frameSourceTime` 和 `frameSourceMedia`。媒体标识优先取视频的 `storageKey`，其次取 `content`，跳过 `data:` 地址。图片悬停工具栏的“来源”按钮提示为“回到来源视频”，打开原视频并定位到截帧时刻。
+- 接缝预览先查当前视频绑定的首帧，再查连入当前视频的上游截图。截图来自另一段视频且来源媒体标识仍一致时，即可作为上一段，硬切续写的参考图也适用。连播从上一段结尾前 2 秒开始，然后播放本段及后续续写。全屏预览点击时间可输入秒数，悬停时间可见步进和截帧快捷键。可用的按钮从左到右依次为接缝预览、从当前帧续写、截取当前帧、下载和全屏。
+- 溯源和接缝预览的已知限制是按媒体标识判断替换。来源视频上传到云存储导致 `storageKey` 变化，或无 `storageKey` 时远程地址被刷新，都会让旧截图与当前媒体不匹配。“回到来源视频”会提示视频已被替换，接缝预览会跳过该来源。两个仅用 `data:` 地址的来源都没有可比较的媒体标识，无法据此发现替换。
+- 指定时间恰好等于视频时长且未开启清晰帧挑选时，截帧函数在结尾前最多 1 毫秒取画面，返回时间仍为所请求的时长。
+- 上述变更的手测清单见 `docs/progress/pending-test.md`，版本概要见 `CHANGELOG.md` 的 `Unreleased`。
 - 本地旧分支 `feat/agent-video-frames`（`85c06d3`、`ea08fd0`，未推送）已被本分支取代。它的另一个功能“引用视频时自动均匀抽帧给模型看”与上游视频分析重叠，已放弃，没有移植。
 - 旧分支上还有两处未移植、待决定的改动：
   - `canvas-agent/index.mjs` 的 `findSession`：未指定 `CANVAS_AGENT_CLIENT_ID` 时，从“连接多个画布即报错”改为“取最后连接的画布”。如果要保留，需同步改 `canvas-agent/README.md` 的对应说明。
   - `GET /debug`（需 Token），列出当前连接会话。只用于调试。
 - 已知未修的既有问题：API 模式下点停止时，正在执行的工具抛出的中断错误会被 `canvas-client-page.tsx` 的工具执行异常处理记成 `tool_error`，并在本轮写入会话记录（`canvas-agent-runtime.ts` 的 `executeActions` 之后没有立即检查中断）。所有工具都受影响，不是本分支引入的。
-- `CHANGELOG.md` 的 `Unreleased` 还没有写这次变更。
-
-## 本机环境
-
-开发机相关的端口、插件、未跟踪文件等说明写在本地文件 `docs/progress/handoff.local.md`，该文件不进仓库；换机器接手时按自己的环境另写一份。
 
 ## 接手后建议的下一步
 
 1. 跑语法检查和构建。
-2. 按 `pending-test.md` 实测 `extract_video_frame`，API 与 Codex 两种模式各走一遍。
+2. 按 `pending-test.md` 实测 API 和 Codex 的截帧、找帧与首尾帧绑定，并回归手动续写、截图溯源与全屏预览。
 3. 决定 `findSession` 的新行为和 `/debug` 是否需要，需要的话从旧分支单独移植，并同步 `canvas-agent/README.md`。
 4. 测试通过后，按 `AGENTS.md` 的文档流程更新 `docs/overview/features.md` 与 `CHANGELOG.md`，再提交。
 5. 确认不再需要后，删除旧分支 `feat/agent-video-frames`。
