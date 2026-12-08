@@ -3866,7 +3866,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     );
 
     const executeCanvasAgentAction = useCallback(
-        async (action: CanvasAgentAction, messageReferenceNodeIds: string[]): Promise<CanvasAgentToolResult> => {
+        async (action: CanvasAgentAction, messageReferenceNodeIds: string[], signal?: AbortSignal): Promise<CanvasAgentToolResult> => {
             const args = action.arguments;
             const stringValue = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim() : "");
             const stringValues = (key: string) =>
@@ -3937,7 +3937,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 };
             };
 
-            const isAgentWriteAction = action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio" || action.name === "create_text_node" || action.name === "update_text_node" || action.name === "update_node" || action.name === "delete_node" || action.name === "create_connection" || action.name === "delete_connection" || action.name === "create_group" || action.name === "arrange_nodes";
+            const isAgentWriteAction = action.name === "extract_video_frame" || action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio" || action.name === "create_text_node" || action.name === "update_text_node" || action.name === "update_node" || action.name === "delete_node" || action.name === "create_connection" || action.name === "delete_connection" || action.name === "create_group" || action.name === "arrange_nodes";
             const autoTitlePending = useCanvasStore.getState().projects.find((project) => project.id === projectId)?.autoTitlePending === true;
             if (autoTitlePending && action.name !== "create_primary_script_node" && isAgentWriteAction) {
                 updateProject(projectId, { autoTitlePending: false });
@@ -4019,6 +4019,49 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         audioLanguage: grokTts ? agentEffectiveConfig.grokTtsLanguage : "",
                         audioFormat: miniMaxTts ? agentEffectiveConfig.miniMaxTtsFormat : isGlmTtsModel(audioModel) ? agentEffectiveConfig.glmTtsFormat : grokTts ? agentEffectiveConfig.grokTtsFormat : agentEffectiveConfig.audioFormat,
                         audioSpeed: miniMaxTts ? agentEffectiveConfig.miniMaxTtsSpeed : isGlmTtsModel(audioModel) ? agentEffectiveConfig.glmTtsSpeed : grokTts ? agentEffectiveConfig.grokTtsSpeed : agentEffectiveConfig.audioSpeed,
+                    };
+                }
+
+                if (action.name === "extract_video_frame") {
+                    const nodeId = stringValue("nodeId");
+                    const sourceNode = getNode(nodeId);
+                    if (!sourceNode) return missingNodeResult(nodeId);
+                    if (sourceNode.type !== CanvasNodeType.Video) return { ok: false, code: "invalid_node_type", message: "提帧来源必须是视频节点" };
+                    if (["loading", "stopping", "stopped", "error"].includes(sourceNode.metadata?.status || "") || (!sourceNode.metadata?.content && !sourceNode.metadata?.storageKey)) return { ok: false, code: "video_not_ready", message: "来源视频尚未就绪，请等视频成功后再提取画面" };
+                    const timeSeconds = typeof args.timeSeconds === "number" ? args.timeSeconds : undefined;
+                    const position = timeSeconds !== undefined ? "current" : args.position === "first" ? "first" : "last";
+                    const sourceChanged = () => {
+                        const current = getNode(nodeId);
+                        return !current || current.type !== CanvasNodeType.Video || current.metadata?.content !== sourceNode.metadata?.content || current.metadata?.storageKey !== sourceNode.metadata?.storageKey || current.metadata?.status !== sourceNode.metadata?.status;
+                    };
+                    const sourceChangedResult: CanvasAgentToolResult = { ok: false, code: "source_changed", message: "来源视频已变化，本次未创建图片节点，请重新提帧" };
+                    const source = await resolveMediaUrl(sourceNode.metadata?.storageKey, sourceNode.metadata?.content || "");
+                    const blob = await captureVideoFrame(source, position, timeSeconds ?? 0, signal);
+                    signal?.throwIfAborted();
+                    if (sourceChanged()) return sourceChangedResult;
+                    const image = await uploadImage(blob);
+                    if (signal?.aborted || sourceChanged()) {
+                        void deleteStoredImages([image.storageKey]).catch(() => {});
+                        signal?.throwIfAborted();
+                        return sourceChangedResult;
+                    }
+                    const currentSource = getNode(nodeId)!;
+                    const size = fitNodeSize(image.width, image.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                    const center = nextNodeCenter(CanvasNodeType.Image, [currentSource], size);
+                    const node: CanvasNodeData = {
+                        id: nanoid(), type: CanvasNodeType.Image,
+                        title: `${currentSource.title || "视频"} ${timeSeconds !== undefined ? `${timeSeconds}s 截帧` : position === "first" ? "首帧" : "尾帧"}`,
+                        position: { x: center.x - size.width / 2, y: center.y - size.height / 2 },
+                        ...size, metadata: imageMetadata(image),
+                    };
+                    const connection = { id: nanoid(), fromNodeId: nodeId, toNodeId: node.id };
+                    commitNodes([...nodesRef.current, node]);
+                    commitConnections([...connectionsRef.current, connection]);
+                    selectOnly(node.id);
+                    return {
+                        ok: true, nodeId: node.id, createdNodeIds: [node.id], connectionIds: [connection.id],
+                        sourceNodeId: nodeId, ...(timeSeconds !== undefined ? { timeSeconds } : { position }), node: canvasAgentNodeSummary(node),
+                        message: "已保存真实图片节点，可将返回的 nodeId 放入后续生成的 sourceNodeIds；未绑定后续视频的首帧。",
                     };
                 }
 

@@ -8,6 +8,7 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "get_selected_nodes",
     "query_canvas_nodes",
     "get_node",
+    "extract_video_frame",
     "get_upstream_nodes",
     "get_downstream_nodes",
     "get_connected_nodes",
@@ -121,6 +122,11 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
         pageSize: { type: "integer", minimum: 1, maximum: 50 },
     }),
     defineTool("get_node", "按真实节点 ID 读取节点。", { nodeId: STRING }, ["nodeId"]),
+    defineTool("extract_video_frame", "从已有视频提取首帧、尾帧或指定秒数的画面，保存为可直接用于生成的真实图片节点并连接来源视频。提供 timeSeconds 时优先按该时间截帧；否则按 position，默认尾帧。不依赖视频播放器是否可见，不调用生成模型，也不自动绑定后续视频的首帧。等待返回真实 nodeId 后再用于 sourceNodeIds。", {
+        nodeId: STRING,
+        position: { type: "string", enum: ["first", "last"], default: "last" },
+        timeSeconds: { type: "number", minimum: 0, description: "指定截帧时间，单位为秒，支持小数，例如 5.97；优先于 position，超出实际视频时长会报错。" },
+    }, ["nodeId"]),
     defineTool("get_upstream_nodes", "读取指定节点的所有直接上游节点。", { nodeId: STRING }, ["nodeId"]),
     defineTool("get_downstream_nodes", "读取指定节点的所有直接下游节点。", { nodeId: STRING }, ["nodeId"]),
     defineTool("get_connected_nodes", "读取指定节点直接连接的上下游节点。", { nodeId: STRING }, ["nodeId"]),
@@ -237,6 +243,13 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
                 page: boundedInteger(input.page, 1, Number.MAX_SAFE_INTEGER) || 1,
                 pageSize: boundedInteger(input.pageSize, 1, 50) || 20,
             };
+            break;
+        }
+        case "extract_video_frame": {
+            const position = input.position === undefined ? "last" : requiredString(input.position, "position");
+            if (position !== "first" && position !== "last") throw new Error("position 必须是 first 或 last");
+            const timeSeconds = boundedNumber(input.timeSeconds, 0, Number.MAX_SAFE_INTEGER);
+            normalized = { nodeId: requiredString(input.nodeId, "nodeId"), ...(timeSeconds !== undefined ? { timeSeconds } : { position }) };
             break;
         }
         case "get_node":
@@ -440,6 +453,7 @@ export function canvasAgentActionLabel(action: CanvasAgentAction) {
         get_selected_nodes: "正在读取选中节点",
         query_canvas_nodes: "正在查找画布节点",
         get_node: "正在读取节点",
+        extract_video_frame: "正在提取视频画面并保存图片节点",
         get_upstream_nodes: "正在读取上游节点",
         get_downstream_nodes: "正在读取下游节点",
         get_connected_nodes: "正在读取关联节点",

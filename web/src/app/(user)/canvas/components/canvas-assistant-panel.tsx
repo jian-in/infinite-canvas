@@ -102,7 +102,7 @@ type CanvasAssistantPanelProps = {
     onOpenUpload: () => void;
     onOpenAssets: () => void;
     getAgentContext: (state: CanvasAgentState) => CanvasAgentContext;
-    onExecuteAction: (action: CanvasAgentAction, messageReferenceNodeIds: string[]) => Promise<CanvasAgentToolResult>;
+    onExecuteAction: (action: CanvasAgentAction, messageReferenceNodeIds: string[], signal?: AbortSignal) => Promise<CanvasAgentToolResult>;
     onCollapseStart: () => void;
     onCollapse: () => void;
     initialRequest?: { prompt: string; references: CanvasAssistantReference[]; skills: CanvasAgentSkillSelection[] } | null;
@@ -312,7 +312,7 @@ export function CanvasAssistantPanel({
                 return { ok: false, code: "skill_file_not_found", message: error instanceof Error ? error.message : "Skill 文件读取失败" };
             }
         }
-        if (action.name !== "delete_node") return onExecuteAction(action, messageReferenceNodeIds);
+        if (action.name !== "delete_node") return onExecuteAction(action, messageReferenceNodeIds, signal);
         const nodeId = typeof action.arguments.nodeId === "string" ? action.arguments.nodeId : "";
         const node = nodes.find((item) => item.id === nodeId);
         let confirmed: boolean;
@@ -334,7 +334,7 @@ export function CanvasAssistantPanel({
             signal.removeEventListener("abort", cancel);
         }
         signal.throwIfAborted();
-        return confirmed ? onExecuteAction(action, messageReferenceNodeIds) : { ok: false, code: "delete_cancelled", message: "用户取消删除，原节点已保留" };
+        return confirmed ? onExecuteAction(action, messageReferenceNodeIds, signal) : { ok: false, code: "delete_cancelled", message: "用户取消删除，原节点已保留" };
     };
 
     const confirmCodex = (title: string, content: ReactNode, signal: AbortSignal, okText = "允许一次", cancelText = "拒绝", danger = false) => new Promise<boolean>((resolve) => {

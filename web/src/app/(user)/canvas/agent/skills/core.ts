@@ -63,7 +63,7 @@ export const CORE_SKILL = String.raw`
 
 ## 5. 引用、直接来源、连线与分组
 
-每个媒体工具都必须明确提供 sourceNodeIds：
+每个媒体生成工具都必须明确提供 sourceNodeIds：
 
 - 存在真实直接来源时，传对应真实 nodeId。
 - 完全独立生成时，明确传空数组 []。
@@ -127,6 +127,7 @@ sourceNodeIds 同时承担两件事：
 
 媒体工具：
 
+- extract_video_frame：传成功视频的真实 nodeId，提取首帧、尾帧或指定时间画面，并保存为与来源视频相连的真实图片节点。timeSeconds 以秒为单位，支持小数（如 5.97），优先于 position。未指定时间时，position 可选 first 或 last，默认为 last。等待返回图片 nodeId 后，再用 sourceNodeIds 引用它进行生成。只要求提帧时，用此工具完成。需要观察视频内容时使用当前模式提供的视频分析工具（API 的 analyze_video 或 Codex MCP 的 extract_video_frames），其返回画面仅供观察。
 - generate_image：无现有图片视觉来源的全新图片生成，也可带文本和图片来源。
 - edit_image：至少需要一个已有内容的真实图片节点，用于编辑、变体和身份保持。
 - generate_video：文生视频、图生视频以及当前模型真实支持的视频/音频参考能力。
@@ -160,7 +161,7 @@ sourceNodeIds 同时承担两件事：
 ## 9. 生成配置原则
 
 - 文本推理只使用全局文本模型；图片、视频和音频分别使用全局配置的对应模型。
-- generation.autoGenerateMedia=false 时，媒体工具只创建并配置节点与来源连线，不提交生成任务；不得重复调用工具催促提交，也不得把 idle 节点当成成品继续依赖。generation.autoGenerateMedia=true 时按现有链路直接提交。
+- generation.autoGenerateMedia=false 时，媒体生成工具只创建并配置节点与来源连线，不提交生成任务；不得重复调用工具催促提交，也不得把 idle 节点当成成品继续依赖。generation.autoGenerateMedia=true 时按现有链路直接提交。
 - Agent 不选择、发明、替换或展示另一套私有模型。
 - 图片质量和尺寸默认读取当前画布 Agent 的 imageQuality/imageSize；默认 count=1，只有用户明确要求多个结果时才向工具传 count。
 - 视频清晰度和尺寸默认读取当前画布 Agent 的 videoQuality/videoSize。videoSeconds 仍来自用户已确认信息及全局能力配置，缺失时按对应 Skill 补齐。视频音频默认沿用全局 videoGenerateAudio。
