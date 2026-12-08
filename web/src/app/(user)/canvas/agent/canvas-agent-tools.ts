@@ -8,7 +8,7 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "get_selected_nodes",
     "query_canvas_nodes",
     "get_node",
-    "extract_video_frame",
+    "save_video_frame",
     "get_upstream_nodes",
     "get_downstream_nodes",
     "get_connected_nodes",
@@ -122,10 +122,11 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
         pageSize: { type: "integer", minimum: 1, maximum: 50 },
     }),
     defineTool("get_node", "按真实节点 ID 读取节点。", { nodeId: STRING }, ["nodeId"]),
-    defineTool("extract_video_frame", "从已有视频提取首帧、尾帧或指定秒数的画面，保存为可直接用于生成的真实图片节点并连接来源视频。提供 timeSeconds 时优先按该时间截帧；否则按 position，默认尾帧。不依赖视频播放器是否可见，不调用生成模型，也不自动绑定后续视频的首帧。等待返回真实 nodeId 后再用于 sourceNodeIds。", {
+    defineTool("save_video_frame", "从已有视频提取首帧、尾帧或指定秒数的画面，保存为可直接用于生成的真实图片节点并连接来源视频。提供 timeSeconds 时优先按该时间截帧；否则按 position，默认尾帧。不依赖视频播放器是否可见，不调用生成模型，也不自动绑定后续视频的首帧。返回的 timeSeconds 是实际截取时间。等待返回真实 nodeId 后再用于 sourceNodeIds 或 generate_video 的 firstFrameNodeId / lastFrameNodeId。", {
         nodeId: STRING,
         position: { type: "string", enum: ["first", "last"], default: "last" },
         timeSeconds: { type: "number", minimum: 0, description: "指定截帧时间，单位为秒，支持小数，例如 5.97；优先于 position，超出实际视频时长会报错。" },
+        pickClearest: { type: "boolean", description: "为 true 时在目标时间附近（尾帧为结尾前 0.5 秒内）挑最清晰的一帧，适合截尾帧给下一段当首帧。" },
     }, ["nodeId"]),
     defineTool("get_upstream_nodes", "读取指定节点的所有直接上游节点。", { nodeId: STRING }, ["nodeId"]),
     defineTool("get_downstream_nodes", "读取指定节点的所有直接下游节点。", { nodeId: STRING }, ["nodeId"]),
@@ -193,6 +194,8 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
             size: STRING,
             seconds: { type: "integer", minimum: -1, maximum: 30, description: "本次视频任务的总时长（秒），不是每个内部镜头的时长。按 videoDuration 的合法范围或离散值填写已确认时长；仅省略时使用当前 videoSeconds 默认值，不得把默认值当成上限。-1 仅用于支持智能时长的模型。" },
             generateAudio: { type: "boolean", description: "仅在用户明确要求本次启用视频音频或将整个视频静音时传入。其余情况省略，沿用全局视频音频设置。无背景音乐和无字幕要求写入 prompt。" },
+            firstFrameNodeId: { type: "string", description: "绑定为首帧的图片节点 ID，必须同时放进 sourceNodeIds。仅在 get_generation_config 的 videoFrameReferences 为 true 时可用，不支持时直接报错，不会降级为参考图。只在用户要求无缝或同机位接上、或生成衔接视频时传入。" },
+            lastFrameNodeId: { type: "string", description: "绑定为尾帧的图片节点 ID，要求同 firstFrameNodeId。" },
         },
         ["prompt", "sourceNodeIds"],
     ),
@@ -245,11 +248,12 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
             };
             break;
         }
-        case "extract_video_frame": {
+        case "save_video_frame": {
             const position = input.position === undefined ? "last" : requiredString(input.position, "position");
             if (position !== "first" && position !== "last") throw new Error("position 必须是 first 或 last");
             const timeSeconds = boundedNumber(input.timeSeconds, 0, Number.MAX_SAFE_INTEGER);
-            normalized = { nodeId: requiredString(input.nodeId, "nodeId"), ...(timeSeconds !== undefined ? { timeSeconds } : { position }) };
+            if (input.pickClearest !== undefined && typeof input.pickClearest !== "boolean") throw new Error("pickClearest 必须是布尔值");
+            normalized = { nodeId: requiredString(input.nodeId, "nodeId"), ...(timeSeconds !== undefined ? { timeSeconds } : { position }), ...(input.pickClearest === true ? { pickClearest: true } : {}) };
             break;
         }
         case "get_node":
@@ -364,6 +368,8 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
                 ...(optionalString(input.size) ? { size: optionalString(input.size) } : {}),
                 ...(seconds !== undefined ? { seconds } : {}),
                 ...(typeof input.generateAudio === "boolean" ? { generateAudio: input.generateAudio } : {}),
+                ...(optionalString(input.firstFrameNodeId) ? { firstFrameNodeId: optionalString(input.firstFrameNodeId) } : {}),
+                ...(optionalString(input.lastFrameNodeId) ? { lastFrameNodeId: optionalString(input.lastFrameNodeId) } : {}),
             };
             break;
         }
@@ -453,7 +459,7 @@ export function canvasAgentActionLabel(action: CanvasAgentAction) {
         get_selected_nodes: "正在读取选中节点",
         query_canvas_nodes: "正在查找画布节点",
         get_node: "正在读取节点",
-        extract_video_frame: "正在提取视频画面并保存图片节点",
+        save_video_frame: "正在提取视频画面并保存图片节点",
         get_upstream_nodes: "正在读取上游节点",
         get_downstream_nodes: "正在读取下游节点",
         get_connected_nodes: "正在读取关联节点",

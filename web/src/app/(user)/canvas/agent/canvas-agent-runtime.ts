@@ -159,6 +159,7 @@ export async function runCanvasAgent(input: RunCanvasAgentInput): Promise<RunCan
                 ? "\n\n用户要求看懂视频画面时，对引用的真实节点调用 analyze_video。"
                     + "已有 Skill 可以传真实节点 ID。只把视频用于生成参考时使用原有生成工具。"
                     + "后续动作依赖视频观察时，先单独调用 analyze_video，等结果返回后再调用对应工具。"
+                    + "按动作或画面保存某一帧时，先用 analyze_video 粗定位，再通过 startMs、endMs 和 detailed: true 复核候选，question 中要求返回画面对应的毫秒时间戳。等细看结果返回后，才用换算为秒的时间调用 save_video_frame。"
                 : "");
         let systemPrompt = buildPrompt();
         const nativeTools = toolMode === "native";

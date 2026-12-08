@@ -107,6 +107,9 @@ export type CanvasNodeMetadata = {
     videoTaskTranslation?: import("@/services/api/video").VideoResponse["translationSnapshot"];
     firstFrameNodeId?: string;
     lastFrameNodeId?: string;
+    frameSourceNodeId?: string;
+    frameSourceTime?: number;
+    frameSourceMedia?: string;
     multiShot?: string;
     shotType?: string;
     klingImageNodeIds?: string[];

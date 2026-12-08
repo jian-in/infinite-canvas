@@ -127,10 +127,14 @@ sourceNodeIds 同时承担两件事：
 
 媒体工具：
 
-- extract_video_frame：传成功视频的真实 nodeId，提取首帧、尾帧或指定时间画面，并保存为与来源视频相连的真实图片节点。timeSeconds 以秒为单位，支持小数（如 5.97），优先于 position。未指定时间时，position 可选 first 或 last，默认为 last。等待返回图片 nodeId 后，再用 sourceNodeIds 引用它进行生成。只要求提帧时，用此工具完成。需要观察视频内容时使用当前模式提供的视频分析工具（API 的 analyze_video 或 Codex MCP 的 extract_video_frames），其返回画面仅供观察。
+- save_video_frame：传成功视频的真实 nodeId，提取首帧、尾帧或指定时间画面，并保存为与来源视频相连的真实图片节点。timeSeconds 以秒为单位，支持小数（如 5.97），优先于 position。未指定时间时，position 可选 first 或 last，默认为 last。需要用较清晰的画面作下一段起始参考时，传 pickClearest: true 在目标时间附近挑帧，返回的 timeSeconds 为实际截取时间。用户给出时间或明确要首尾帧时，直接调用此工具。等待返回图片 nodeId 后，再用 sourceNodeIds 引用它进行生成。
+- 按画面找帧（如“把他转身那一帧存下来”）：先用 API 的 analyze_video 或 Codex MCP 的 extract_video_frames 按默认每 1 秒一帧粗定位，再用 startMs 和 endMs 缩小范围，传 detailed: true 按每 0.5 秒一帧细看。startMs 和 endMs 必须成对传入非负整数毫秒，且 endMs 大于 startMs。Codex MCP 首次传 newAnalysis: true，省略 analysisId。续取或细看时传同一 nodeId 和返回的 analysisId，省略 newAnalysis。API 模式用 question 要求返回候选画面对应的毫秒时间戳。
+- 分析画面仅供观察。等细看结果返回后，再对同一视频调用 save_video_frame，把选中画面的毫秒时间戳换算成秒传给 timeSeconds（如 5970 毫秒传 5.97）。短动作或有多个候选时，说明定位基于采样、时间为近似值。给出少量带时间的候选，或在用户愿意比较时保存少量最可能的帧供挑选。
+- 分析工具不可用或未能定位时，说明原因并请用户给出时间，或选择首帧或尾帧。API 模式需要已登录并在本轮启用视频分析，通常要引用待分析视频。Codex MCP 的分析工具仅在网页连接声明支持视频时注册。
 - generate_image：无现有图片视觉来源的全新图片生成，也可带文本和图片来源。
 - edit_image：至少需要一个已有内容的真实图片节点，用于编辑、变体和身份保持。
-- generate_video：文生视频、图生视频以及当前模型真实支持的视频/音频参考能力。
+- generate_video：文生视频、图生视频以及当前模型真实支持的视频/音频参考能力。需要绑定首帧或尾帧时，先用 get_generation_config 确认 videoFrameReferences 为 true。firstFrameNodeId 和 lastFrameNodeId 各自可选，每个传入值都必须是已有内容的真实图片 nodeId，并同时放进 sourceNodeIds。模型不支持时说明限制，由用户决定是否换模型或改用硬切。
+- 视频续写默认硬切。用户明确要求同机位接续时，先保存结尾附近的清晰帧，再绑定为首帧。两段间补过渡时，用前一段尾帧和后一段首帧分别绑定首尾帧。只使用截帧图片时按 videoFrameReferences 判断能力，实际将视频节点用作生成参考时再检查视频参考能力。
 - generate_audio：创建独立 audio 节点；prompt 是实际朗读文字，instructions 是音色与演绎说明。
 
 当前真实节点类型只有 image、panorama、text、config、video、audio、director、group。节点创建和修改严格使用当前工具字段，不发明节点类型或任意 metadata patch。

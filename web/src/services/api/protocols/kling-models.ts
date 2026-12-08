@@ -1,5 +1,5 @@
 import { seedanceRatioOptions } from "@/lib/seedance-video";
-import { modelKey } from "@/lib/video-model-capabilities";
+import { modelKey, supportsVideoFrameReferences } from "@/lib/video-model-capabilities";
 import { channelIdForActiveModel, channelProtocolForConfig, localChannelForActiveModel, type AiConfig } from "@/stores/use-config-store";
 
 export const klingV26ModeOptions = [
@@ -39,6 +39,10 @@ export function isAPIMartKlingMotionControlConfig(config: AiConfig, modelName: s
 
 export function isKIEKlingV3Config(config: AiConfig, modelName: string) {
     return isProviderKlingConfig(config, modelName, "kling-3-0-video", "kie") || Boolean(kieKlingOmniVariant(config, modelName));
+}
+
+export function supportsConfigVideoFrameReferences(config: AiConfig, modelName: string) {
+    return !isAPIMartKlingV3Config(config, modelName) && !isKIEKlingV3Config(config, modelName) && supportsVideoFrameReferences(modelName, channelProtocolForConfig({ ...config, model: modelName }));
 }
 
 export function kieKlingOmniVariant(config: AiConfig, modelName: string) {

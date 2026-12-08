@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
-import { ChevronLeft, ChevronRight, Download, Globe2, Home, ImageIcon, Images, Layers3, List, Maximize, Menu, Bot, Music2, PanelLeftClose, PanelLeftOpen, Pause, Play, Plus, Redo2, Settings2, Trash2, Undo2, Upload, Video, Volume2, VolumeX, X } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, Clapperboard, Download, Globe2, Home, ImageIcon, Images, Layers3, Link2, List, Maximize, Menu, Bot, Music2, PanelLeftClose, PanelLeftOpen, Pause, Play, Plus, Redo2, Settings2, Trash2, Undo2, Upload, Video, Volume2, VolumeX, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
 import { deleteCanvasProjects, stopCanvasTask } from "@/services/api/canvas-tasks";
@@ -13,7 +13,7 @@ import { createCanvasAudioTask, pollCanvasAudioTaskStatus, type CanvasAudioTask 
 import { createVideoGenerationTask, pollVideoGenerationTaskStatus, VIDEO_POLL_INTERVAL_MS, type VideoResponse } from "@/services/api/video";
 import { comfyOutputStorageKey, getWorkflowTask, submitWorkflowTask, workflowMediaSource, type WorkflowGenerationTask } from "@/services/api/workflow-generation";
 import type { WorkflowRef } from "@/lib/workflow-channel";
-import { channelProtocolForConfig, defaultConfig, resolveModelForCapability, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { defaultConfig, resolveModelForCapability, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { collectImageStorageKeys, deleteImagePreviews, deleteStoredImages, deleteUnusedImagePreviews, ensureImagePreview, downloadGeneratedImage, resolveImageUrl, uploadImage, uploadRemoteImageToServer, type UploadedImage } from "@/services/image-storage";
 import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
 import { downloadRemoteMedia, readVideoMeta, resolveMediaUrl, uploadMediaFile, uploadRemoteMediaToServer, type UploadedFile } from "@/services/file-storage";
@@ -38,7 +38,8 @@ import {
     type CanvasAlignmentGuides,
 } from "../utils/canvas-alignment";
 import { App, Button, Dropdown, Modal, Slider } from "antd";
-import { isCogVideoX3Model, modelKey, SEEDANCE_25_FLASH, supportsVideoFrameReferences } from "@/lib/video-model-capabilities";
+import { isCogVideoX3Model, modelKey, SEEDANCE_25_FLASH } from "@/lib/video-model-capabilities";
+import { supportsConfigVideoFrameReferences } from "@/services/api/protocols/kling-models";
 import { isMimoVoiceCloneModel } from "@/lib/mimo-tts";
 import { isAutoDLConfig } from "@/lib/autodl";
 import { isGlmTtsModel } from "@/lib/audio-generation";
@@ -438,6 +439,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const [superResolveNodeId, setSuperResolveNodeId] = useState<string | null>(null);
     const [angleNodeId, setAngleNodeId] = useState<string | null>(null);
     const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
+    const [previewPlayback, setPreviewPlayback] = useState<PreviewPlayback & { nodeId: string; chain?: boolean; nextId?: string } | null>(null);
     const [agentPanel, setAgentPanel] = useState(DEFAULT_CANVAS_AGENT_PANEL);
     const [assistantMounted, setAssistantMounted] = useState(false);
     const [titleEditing, setTitleEditing] = useState(false);
@@ -596,6 +598,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     useEffect(() => {
         if (!previewNodeId) return;
         const handlePreviewKeyDown = (event: KeyboardEvent) => {
+            if (event.defaultPrevented) return;
             const pn = previewNodeId ? nodesRef.current.find((n) => n.id === previewNodeId) : null;
             if (!pn) return;
             const group = getBatchGroupNodes(pn);
@@ -2628,37 +2631,78 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         return () => window.removeEventListener("keydown", exit, true);
     }, [exitNodeReferenceSelection, referencePickerNodeId]);
 
+    const frameCaptureBusyRef = useRef(false);
     const captureVideoNodeFrame = useCallback(
-        async (nodeId: string, position: VideoFramePosition) => {
+        async (nodeId: string, position: VideoFramePosition, previewTime?: number, options: { pickClearest?: boolean; continueVideo?: boolean } = {}) => {
             setContextMenu(null);
             const node = nodesRef.current.find((item) => item.id === nodeId);
-            const video = containerRef.current?.querySelector<HTMLVideoElement>(`[data-node-id="${CSS.escape(nodeId)}"] video`);
-            if (node?.type !== CanvasNodeType.Video || !node.metadata?.content || !video) return message.error("无法截取该画面，请重试");
+            const currentTime = previewTime ?? (position === "current" ? containerRef.current?.querySelector<HTMLVideoElement>(`[data-node-id="${CSS.escape(nodeId)}"] video`)?.currentTime : undefined);
+            if (node?.type !== CanvasNodeType.Video || (!node.metadata?.content && !node.metadata?.storageKey) || (position === "current" && currentTime === undefined)) return message.error("无法截取该画面，请重试");
+            if (frameCaptureBusyRef.current) return message.info("正在截取画面，请稍候");
+            frameCaptureBusyRef.current = true;
             try {
-                const image = await uploadImage(await captureVideoFrame(node.metadata.content, position, video.currentTime));
+                const source = await resolveMediaUrl(node.metadata?.storageKey, node.metadata?.content || "");
+                const frame = await captureVideoFrame(source, position, currentTime ?? 0, undefined, { pickClearest: options.pickClearest });
+                const image = await uploadImage(frame.blob);
+                if (!nodesRef.current.some((item) => item.id === node.id)) {
+                    void deleteStoredImages([image.storageKey]).catch(() => {});
+                    return message.error("来源视频已删除，未创建图片节点");
+                }
+                const overlaps = (x: number, y: number, width: number, height: number, extra: CanvasNodeData[] = []) => [...nodesRef.current, ...extra].some((item) => item.id !== node.id && item.position.x < x + width && item.position.x + item.width > x && item.position.y < y + height && item.position.y + item.height > y);
                 const size = fitNodeSize(image.width, image.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 const id = nanoid();
                 const x = node.position.x + node.width + 96;
                 let y = node.position.y + node.height / 2 - size.height / 2;
-                while (nodesRef.current.some((item) => item.id !== node.id && item.position.x < x + size.width && item.position.x + item.width > x && item.position.y < y + size.height && item.position.y + item.height > y)) y += size.height + 24;
-                const frameName = position === "first" ? "首帧" : position === "last" ? "尾帧" : "当前帧";
+                while (overlaps(x, y, size.width, size.height)) y += size.height + 24;
+                const frameName = position === "first" ? "首帧" : position === "last" ? "尾帧" : `${Number(frame.time.toFixed(2))}s 截帧`;
                 const child: CanvasNodeData = {
                     id,
                     type: CanvasNodeType.Image,
                     title: `${node.title || "视频"} ${frameName}`,
                     position: { x, y },
                     ...size,
-                    metadata: imageMetadata(image),
+                    metadata: { ...imageMetadata(image), frameSourceNodeId: node.id, frameSourceTime: frame.time, frameSourceMedia: videoMediaKey(node) },
                 };
-                setNodes((prev) => [...prev, child]);
-                setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: id }]);
-                setSelectedNodeIds(new Set([id]));
+                const createdNodes = [child];
+                const createdConnections: CanvasConnection[] = [{ id: nanoid(), fromNodeId: node.id, toNodeId: id }];
+                let frameBound = false;
+                if (options.continueVideo) {
+                    const workflowRef = effectiveConfig.videoWorkflowRef;
+                    const draft = createCanvasNode(CanvasNodeType.Video, { x: 0, y: 0 }, workflowRef ? { workflowRef } : undefined);
+                    const videoConfig = buildGenerationConfig(effectiveConfig, draft, "video");
+                    frameBound = Boolean(workflowRef) || supportsConfigVideoFrameReferences(videoConfig, videoConfig.model);
+                    const videoX = x + size.width + 96;
+                    let videoY = y + size.height / 2 - draft.height / 2;
+                    while (overlaps(videoX, videoY, draft.width, draft.height, createdNodes)) videoY += draft.height + 24;
+                    const videoNode: CanvasNodeData = { ...draft, title: `${node.title || "视频"} 续写`, position: { x: videoX, y: videoY }, metadata: { ...draft.metadata, ...(frameBound ? { firstFrameNodeId: id } : {}) } };
+                    createdNodes.push(videoNode);
+                    createdConnections.push({ id: nanoid(), fromNodeId: id, toNodeId: videoNode.id });
+                }
+                const focusId = createdNodes[createdNodes.length - 1].id;
+                setNodes((prev) => [...prev, ...createdNodes]);
+                setConnections((prev) => [...prev, ...createdConnections]);
+                setSelectedNodeIds(new Set([focusId]));
                 setSelectedConnectionId(null);
-                setDialogNodeId(id);
-                message.success("已生成图片节点");
+                if (options.continueVideo || previewTime === undefined) setDialogNodeId(focusId);
+                if (!options.continueVideo) message.success("已生成图片节点");
+                else if (frameBound) message.success("已创建续写视频节点，截取的画面已设为首帧");
+                else message.info("当前视频模型不支持首帧，截取的画面已作为参考图连接，可在视频设置中换用支持首尾帧的模型");
             } catch {
                 message.error("无法截取该画面，请重试");
+            } finally {
+                frameCaptureBusyRef.current = false;
             }
+        },
+        [effectiveConfig, message],
+    );
+
+    const openFrameSource = useCallback(
+        (image: CanvasNodeData) => {
+            const video = nodesRef.current.find((node) => node.id === image.metadata?.frameSourceNodeId);
+            if (video?.type !== CanvasNodeType.Video || !video.metadata?.content) return message.warning("来源视频已删除");
+            if (videoMediaKey(video) !== (image.metadata?.frameSourceMedia ?? "")) return message.warning("来源视频已被替换，无法回到截帧时刻");
+            setPreviewPlayback({ nodeId: video.id, time: image.metadata?.frameSourceTime ?? 0 });
+            setPreviewNodeId(video.id);
         },
         [message],
     );
@@ -3716,7 +3760,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
                 if (mode === "video") {
                     const videoGenerationConfig = workflowRef ? generationConfig : withCanvasVideoAdvancedConfig(generationConfig, generationContext);
-                    const frameReferencesEnabled = Boolean(workflowRef) || supportsVideoFrameReferences(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig));
+                    const frameReferencesEnabled = Boolean(workflowRef) || supportsConfigVideoFrameReferences(videoGenerationConfig, videoGenerationConfig.model);
                     const firstFrame = frameReferencesEnabled ? generationContext.firstFrame : null;
                     const lastFrame = frameReferencesEnabled ? generationContext.lastFrame : null;
                     const videoReferenceImages = frameReferencesEnabled || isAutoDLConfig(videoGenerationConfig) ? generationContext.referenceImages : [...generationContext.referenceImages, ...[generationContext.firstFrame, generationContext.lastFrame].filter((image): image is ReferenceImage => Boolean(image))];
@@ -3937,7 +3981,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 };
             };
 
-            const isAgentWriteAction = action.name === "extract_video_frame" || action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio" || action.name === "create_text_node" || action.name === "update_text_node" || action.name === "update_node" || action.name === "delete_node" || action.name === "create_connection" || action.name === "delete_connection" || action.name === "create_group" || action.name === "arrange_nodes";
+            const isAgentWriteAction = action.name === "save_video_frame" || action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio" || action.name === "create_text_node" || action.name === "update_text_node" || action.name === "update_node" || action.name === "delete_node" || action.name === "create_connection" || action.name === "delete_connection" || action.name === "create_group" || action.name === "arrange_nodes";
             const autoTitlePending = useCanvasStore.getState().projects.find((project) => project.id === projectId)?.autoTitlePending === true;
             if (autoTitlePending && action.name !== "create_primary_script_node" && isAgentWriteAction) {
                 updateProject(projectId, { autoTitlePending: false });
@@ -3994,6 +4038,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
                 if (action.name === "get_generation_config") {
                     const videoModel = agentEffectiveConfig.videoModel || agentEffectiveConfig.model;
+                    const videoConfig = buildGenerationConfig(agentEffectiveConfig, undefined, "video");
                     const audioModel = agentEffectiveConfig.audioModel;
                     const audioConfig = { ...agentEffectiveConfig, model: audioModel, activeChannelId: agentEffectiveConfig.audioChannelId || agentEffectiveConfig.activeChannelId };
                     const grokTts = isGrok2APITtsConfig(audioConfig, audioModel);
@@ -4015,6 +4060,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         videoSeconds: agentEffectiveConfig.videoSeconds,
                         videoGenerateAudio: agentEffectiveConfig.videoGenerateAudio,
                         videoDuration: canvasAgentVideoDurationHint(videoModel),
+                        videoFrameReferences: Boolean(agentEffectiveConfig.videoWorkflowRef) || supportsConfigVideoFrameReferences(videoConfig, videoConfig.model),
                         audioVoice: isGeminiTtsModel(audioModel) && isGeminiConfig(audioConfig, audioModel) ? agentEffectiveConfig.geminiTtsVoice : miniMaxTts ? agentEffectiveConfig.miniMaxTtsVoice : isGlmTtsModel(audioModel) ? agentEffectiveConfig.glmTtsVoice : grokTts ? agentEffectiveConfig.grokTtsVoice : agentEffectiveConfig.audioVoice,
                         audioLanguage: grokTts ? agentEffectiveConfig.grokTtsLanguage : "",
                         audioFormat: miniMaxTts ? agentEffectiveConfig.miniMaxTtsFormat : isGlmTtsModel(audioModel) ? agentEffectiveConfig.glmTtsFormat : grokTts ? agentEffectiveConfig.grokTtsFormat : agentEffectiveConfig.audioFormat,
@@ -4022,7 +4068,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     };
                 }
 
-                if (action.name === "extract_video_frame") {
+                if (action.name === "save_video_frame") {
                     const nodeId = stringValue("nodeId");
                     const sourceNode = getNode(nodeId);
                     if (!sourceNode) return missingNodeResult(nodeId);
@@ -4036,10 +4082,10 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     };
                     const sourceChangedResult: CanvasAgentToolResult = { ok: false, code: "source_changed", message: "来源视频已变化，本次未创建图片节点，请重新提帧" };
                     const source = await resolveMediaUrl(sourceNode.metadata?.storageKey, sourceNode.metadata?.content || "");
-                    const blob = await captureVideoFrame(source, position, timeSeconds ?? 0, signal);
+                    const frame = await captureVideoFrame(source, position, timeSeconds ?? 0, signal, { pickClearest: args.pickClearest === true });
                     signal?.throwIfAborted();
                     if (sourceChanged()) return sourceChangedResult;
-                    const image = await uploadImage(blob);
+                    const image = await uploadImage(frame.blob);
                     if (signal?.aborted || sourceChanged()) {
                         void deleteStoredImages([image.storageKey]).catch(() => {});
                         signal?.throwIfAborted();
@@ -4050,9 +4096,9 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     const center = nextNodeCenter(CanvasNodeType.Image, [currentSource], size);
                     const node: CanvasNodeData = {
                         id: nanoid(), type: CanvasNodeType.Image,
-                        title: `${currentSource.title || "视频"} ${timeSeconds !== undefined ? `${timeSeconds}s 截帧` : position === "first" ? "首帧" : "尾帧"}`,
+                        title: `${currentSource.title || "视频"} ${timeSeconds !== undefined ? `${Number(frame.time.toFixed(2))}s 截帧` : position === "first" ? "首帧" : "尾帧"}`,
                         position: { x: center.x - size.width / 2, y: center.y - size.height / 2 },
-                        ...size, metadata: imageMetadata(image),
+                        ...size, metadata: { ...imageMetadata(image), frameSourceNodeId: nodeId, frameSourceTime: frame.time, frameSourceMedia: videoMediaKey(currentSource) },
                     };
                     const connection = { id: nanoid(), fromNodeId: nodeId, toNodeId: node.id };
                     commitNodes([...nodesRef.current, node]);
@@ -4060,8 +4106,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     selectOnly(node.id);
                     return {
                         ok: true, nodeId: node.id, createdNodeIds: [node.id], connectionIds: [connection.id],
-                        sourceNodeId: nodeId, ...(timeSeconds !== undefined ? { timeSeconds } : { position }), node: canvasAgentNodeSummary(node),
-                        message: "已保存真实图片节点，可将返回的 nodeId 放入后续生成的 sourceNodeIds；未绑定后续视频的首帧。",
+                        sourceNodeId: nodeId, ...(timeSeconds !== undefined ? {} : { position }), timeSeconds: Number(frame.time.toFixed(3)), node: canvasAgentNodeSummary(node),
+                        message: "已保存真实图片节点，可将返回的 nodeId 放入后续生成的 sourceNodeIds，或同时作为 generate_video 的 firstFrameNodeId / lastFrameNodeId；本工具不会自动绑定首尾帧。",
                     };
                 }
 
@@ -4282,6 +4328,18 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         if (durationError) return { ok: false, code: "unsupported_duration", message: durationError, supported: canvasAgentVideoDurationHint(generationConfig.model) };
                         metadata.seconds = String(seconds);
                         if (typeof args.generateAudio === "boolean") metadata.generateAudio = String(args.generateAudio);
+                        const firstFrameNodeId = stringValue("firstFrameNodeId");
+                        const lastFrameNodeId = stringValue("lastFrameNodeId");
+                        if ((firstFrameNodeId || lastFrameNodeId) && !agentWorkflowRef && !supportsConfigVideoFrameReferences(generationConfig, generationConfig.model)) {
+                            return { ok: false, code: "frame_reference_unsupported", message: `当前视频模型 ${generationConfig.model} 不支持首尾帧，未创建节点；可改为只把图片放进 sourceNodeIds 作为参考（硬切），或换用支持首尾帧的模型` };
+                        }
+                        for (const frameNodeId of [firstFrameNodeId, lastFrameNodeId].filter(Boolean)) {
+                            if (!sourceNodeIds.includes(frameNodeId)) return { ok: false, code: "frame_not_in_sources", message: `首尾帧图片 ${frameNodeId} 必须同时放进 sourceNodeIds` };
+                            const frameNode = getNode(frameNodeId);
+                            if (!frameNode || !isCanvasImageNodeType(frameNode.type) || !frameNode.metadata?.content) return { ok: false, code: "invalid_frame_node", message: `首尾帧 ${frameNodeId} 必须是已有内容的图片节点` };
+                        }
+                        if (firstFrameNodeId) metadata.firstFrameNodeId = firstFrameNodeId;
+                        if (lastFrameNodeId) metadata.lastFrameNodeId = lastFrameNodeId;
                     }
                     if (mode === "audio") {
                         if (isGeminiTtsModel(generationConfig.model) && isGeminiConfig(generationConfig, generationConfig.model)) {
@@ -4316,6 +4374,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     commitNodes([...nodesRef.current, node]);
                     commitConnections([...connectionsRef.current, ...createdConnections]);
                     selectOnly(node.id);
+                    const frameFields = { ...(metadata.firstFrameNodeId ? { firstFrameNodeId: metadata.firstFrameNodeId } : {}), ...(metadata.lastFrameNodeId ? { lastFrameNodeId: metadata.lastFrameNodeId } : {}) };
 
                     if (!resolvedAgentConfig.autoGenerateMedia) {
                         return {
@@ -4327,6 +4386,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             connectionIds: createdConnections.map((connection) => connection.id),
                             type: node.type,
                             status: "idle",
+                            ...frameFields,
                         };
                     }
 
@@ -4355,6 +4415,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         nodeId: node.id,
                         createdNodeIds,
                         connectionIds: createdConnections.map((connection) => connection.id),
+                        ...frameFields,
                         ...task,
                     };
                 }
@@ -4455,7 +4516,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 }
                 if (node.type === CanvasNodeType.Video) {
                     const videoGenerationConfig = retryWorkflowRef ? generationConfig : context ? withCanvasVideoAdvancedConfig(generationConfig, context) : generationConfig;
-                    const frameReferencesEnabled = Boolean(retryWorkflowRef) || supportsVideoFrameReferences(videoGenerationConfig.model, channelProtocolForConfig(videoGenerationConfig));
+                    const frameReferencesEnabled = Boolean(retryWorkflowRef) || supportsConfigVideoFrameReferences(videoGenerationConfig, videoGenerationConfig.model);
                     const firstFrame = frameReferencesEnabled ? context?.firstFrame || null : null;
                     const lastFrame = frameReferencesEnabled ? context?.lastFrame || null : null;
                     const references = frameReferencesEnabled || isAutoDLConfig(videoGenerationConfig) ? retryImages : [...retryImages, ...[context?.firstFrame, context?.lastFrame].filter((image): image is ReferenceImage => Boolean(image))];
@@ -4892,7 +4953,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             onRetry={(node) => void handleRetryNode(node)}
                             onConvertDraft={node.type === CanvasNodeType.Video && node.metadata?.videoDraft && !SEEDANCE_25_FLASH.test(modelKey(node.metadata.model || "")) && node.metadata?.status === NODE_STATUS_SUCCESS && node.metadata?.videoDraftTaskId ? (node) => handleGenerateNode(node.id, "video", node.metadata?.prompt || "", node.metadata?.videoDraftTaskId) : undefined}
                             isConvertingDraft={Boolean(node.metadata?.videoDraft && node.metadata.videoDraftTaskId && nodes.some((item) => item.type === CanvasNodeType.Video && !item.metadata?.videoDraft && item.metadata?.videoDraftTaskId === node.metadata?.videoDraftTaskId && (item.metadata?.status === NODE_STATUS_LOADING || item.metadata?.status === "stopping")))}
-                            onViewImage={(node) => setPreviewNodeId(node.id)}
+                            onViewImage={(node) => { setPreviewPlayback(null); setPreviewNodeId(node.id); }}
                             onSelectReference={selectNodeReference}
                             onContextMenu={(event, id) => {
                                 event.preventDefault();
@@ -4966,6 +5027,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onGenerateImage={generateImageFromTextNode}
                     onUpload={(node) => handleUploadRequest(node.id)}
                     onExtractAudio={(node) => void extractAudio(node)}
+                    onCaptureFrame={(node) => void captureVideoNodeFrame(node.id, "current")}
+                    onOpenFrameSource={openFrameSource}
                     onTrimAudio={(node) => setAudioTrimNodeId(node.id)}
                     onDownload={downloadNodeImage}
                     onSaveAsset={(node) => void saveNodeAsset(node)}
@@ -4982,7 +5045,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onUpscale={(node) => setUpscaleNodeId(node.id)}
                     onSuperResolve={(node) => setSuperResolveNodeId(node.id)}
                     onAngle={(node) => setAngleNodeId(node.id)}
-                    onViewImage={(node) => setPreviewNodeId(node.id)}
+                    onViewImage={(node) => { setPreviewPlayback(null); setPreviewNodeId(node.id); }}
                     onReversePrompt={createImageReversePromptNodes}
                     onRetry={(node) => void handleRetryNode(node)}
                     onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
@@ -5030,6 +5093,10 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         onCaptureVideoFrame={(position) => {
                             if (contextMenu.type !== "node") return;
                             void captureVideoNodeFrame(contextMenu.nodeId, position);
+                        }}
+                        onContinueVideo={() => {
+                            if (contextMenu.type !== "node") return;
+                            void captureVideoNodeFrame(contextMenu.nodeId, "last", undefined, { pickClearest: true, continueVideo: true });
                         }}
                         onCopyGenerationConfig={
                             contextMenuNode?.metadata && contextMenuNode.type !== CanvasNodeType.Group && contextMenuNode.type !== CanvasNodeType.Director
@@ -5213,6 +5280,14 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         ? (group.find((n) => n.id === previewNode.metadata?.primaryImageId) || group[0] || previewNode)
                         : previewNode;
                     const currentIndex = group.findIndex((n) => n.id === activeItemNode.id);
+                    const isVideoItem = activeItemNode.type === CanvasNodeType.Video;
+                    const playback = previewPlayback?.nodeId === activeItemNode.id ? previewPlayback : undefined;
+                    const previousVideo = isVideoItem ? previousVideoNode(activeItemNode, nodes, connections) : undefined;
+                    const playChainVideo = (video: CanvasNodeData | undefined, next: PreviewPlayback & { nextId?: string }) => {
+                        if (video?.type !== CanvasNodeType.Video || !video.metadata?.content) return;
+                        setPreviewPlayback({ nodeId: video.id, chain: true, ...next });
+                        setPreviewNodeId(video.id);
+                    };
                     return (
                         <FullscreenPreview
                             src={activeItemNode.metadata?.content || ""}
@@ -5221,6 +5296,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             isPanorama={activeItemNode.type === CanvasNodeType.Panorama}
                             proxyGeneratedPanorama={activeItemNode.type === CanvasNodeType.Panorama && Boolean(activeItemNode.metadata?.imageTaskId || activeItemNode.metadata?.imageTaskResultId) && !activeItemNode.metadata?.storageKey}
                             onDownload={() => downloadNodeImage(activeItemNode)}
+                            onCaptureFrame={isVideoItem ? (time) => void captureVideoNodeFrame(activeItemNode.id, "current", time) : undefined}
+                            onContinueFrame={isVideoItem ? (time) => { if (frameCaptureBusyRef.current) return void message.info("正在截取画面，请稍候"); setPreviewNodeId(null); void captureVideoNodeFrame(activeItemNode.id, "current", time, { continueVideo: true }); } : undefined}
+                            onSeamPreview={previousVideo ? () => playChainVideo(previousVideo, { time: 2, fromEnd: true, autoplay: true, nextId: activeItemNode.id }) : undefined}
+                            onEnded={playback?.chain ? () => playChainVideo(playback.nextId ? nodesRef.current.find((node) => node.id === playback.nextId) : nextVideoNode(activeItemNode, nodesRef.current, connectionsRef.current), { time: 0, autoplay: true }) : undefined}
+                            playback={playback}
                             onClose={() => setPreviewNodeId(null)}
                             hasPrev={currentIndex > 0}
                             hasNext={currentIndex < group.length - 1}
@@ -5284,7 +5364,9 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     );
 }
 
-function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanorama = false, onDownload, onClose, hasPrev, hasNext, onPrev, onNext }: { src: string; alt: string; isVideo?: boolean; isPanorama?: boolean; proxyGeneratedPanorama?: boolean; onDownload: () => void; onClose: () => void; hasPrev?: boolean; hasNext?: boolean; onPrev?: () => void; onNext?: () => void }) {
+type PreviewPlayback = { time: number; fromEnd?: boolean; autoplay?: boolean };
+
+function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanorama = false, playback, onDownload, onCaptureFrame, onContinueFrame, onSeamPreview, onEnded, onClose, hasPrev, hasNext, onPrev, onNext }: { src: string; alt: string; isVideo?: boolean; isPanorama?: boolean; proxyGeneratedPanorama?: boolean; playback?: PreviewPlayback; onDownload: () => void; onCaptureFrame?: (time: number) => void; onContinueFrame?: (time: number) => void; onSeamPreview?: () => void; onEnded?: () => void; onClose: () => void; hasPrev?: boolean; hasNext?: boolean; onPrev?: () => void; onNext?: () => void }) {
     const [zoom, setZoom] = useState<number>(1);
     const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
     const [isDragging, setIsDragging] = useState<boolean>(false);
@@ -5292,6 +5374,7 @@ function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanora
     const [videoTime, setVideoTime] = useState(0);
     const [isVideoPlaying, setIsVideoPlaying] = useState(false);
     const [videoVolume, setVideoVolume] = useState(1);
+    const [timeInput, setTimeInput] = useState<string | null>(null);
     const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number }>({ x: 0, y: 0, panX: 0, panY: 0 });
     const imgRef = useRef<HTMLImageElement>(null);
     const videoRef = useRef<HTMLVideoElement>(null);
@@ -5302,6 +5385,21 @@ function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanora
         if (!video) return;
         if (video.paused) void video.play();
         else video.pause();
+    };
+
+    const seekVideo = (time: number) => {
+        const video = videoRef.current;
+        if (!video || !Number.isFinite(time)) return;
+        video.pause();
+        video.currentTime = Math.max(0, Math.min(video.duration || 0, time));
+        setVideoTime(video.currentTime);
+    };
+
+    const pausedVideoTime = (action?: (time: number) => void) => {
+        const video = videoRef.current;
+        if (!video || !action) return;
+        video.pause();
+        action(video.currentTime);
     };
 
     useEffect(() => {
@@ -5384,10 +5482,15 @@ function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanora
                     className="relative flex max-h-[85vh] max-w-[85vw] items-center justify-center overflow-hidden rounded-2xl bg-black shadow-[0_24px_72px_rgba(0,0,0,0.4)] fullscreen:h-screen fullscreen:w-screen fullscreen:max-h-none fullscreen:max-w-none fullscreen:rounded-none [&:fullscreen>video]:h-screen [&:fullscreen>video]:w-screen [&:fullscreen>video]:max-h-none [&:fullscreen>video]:max-w-none"
                     onClick={(event) => event.stopPropagation()}
                     onKeyDownCapture={(event) => {
-                        if (event.code !== "Space") return;
+                        if (event.target instanceof HTMLInputElement && event.target.type !== "range") return;
+                        const step = event.code === "Comma" ? -1 : event.code === "Period" ? 1 : 0;
+                        const capture = event.code === "KeyC" && Boolean(onCaptureFrame);
+                        if (event.code !== "Space" && (event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || (!step && !capture))) return;
                         event.preventDefault();
                         event.stopPropagation();
-                        toggleVideoPlayback();
+                        if (event.code === "Space") toggleVideoPlayback();
+                        else if (step) seekVideo((videoRef.current?.currentTime ?? 0) + step / 30);
+                        else if (!event.repeat) pausedVideoTime(onCaptureFrame);
                     }}
                     data-canvas-no-zoom
                 >
@@ -5398,7 +5501,14 @@ function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanora
                         tabIndex={-1}
                         playsInline
                         preload="metadata"
-                        onLoadStart={() => { setVideoDuration(0); setVideoTime(0); setIsVideoPlaying(false); }}
+                        onLoadStart={() => { setVideoDuration(0); setVideoTime(0); setIsVideoPlaying(false); setTimeInput(null); }}
+                        onLoadedMetadata={(event) => {
+                            const video = event.currentTarget;
+                            if (!playback || !Number.isFinite(video.duration)) return;
+                            video.currentTime = Math.max(0, Math.min(video.duration, playback.fromEnd ? video.duration - playback.time : playback.time));
+                            if (playback.autoplay) void video.play().catch(() => {});
+                        }}
+                        onEnded={onEnded}
                         onDurationChange={(event) => setVideoDuration(event.currentTarget.duration)}
                         onTimeUpdate={(event) => setVideoTime(event.currentTarget.currentTime)}
                         onPlay={() => setIsVideoPlaying(true)}
@@ -5412,7 +5522,29 @@ function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanora
                     </button>
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-5 pb-3 pt-24">
                         <div className="mb-2 flex justify-between text-xs font-medium tabular-nums text-white">
-                            <span>{formatPreviewTime(videoTime)}</span>
+                            {timeInput === null ? (
+                                <button type="button" title="点击输入秒数跳转；按 , 和 . 逐帧后退、前进，按 C 截取当前帧" onPointerDown={(event) => event.preventDefault()} onClick={() => { videoRef.current?.pause(); setTimeInput(String(Number(videoTime.toFixed(2)))); }} className="pointer-events-auto -mx-1 cursor-text rounded px-1 hover:bg-white/15">
+                                    {formatPreviewTime(videoTime)}
+                                </button>
+                            ) : (
+                                <input
+                                    autoFocus
+                                    value={timeInput}
+                                    inputMode="decimal"
+                                    aria-label="跳转到秒数"
+                                    onChange={(event) => setTimeInput(event.currentTarget.value)}
+                                    onBlur={(event) => { setTimeInput(null); if (!event.relatedTarget) videoRef.current?.focus({ preventScroll: true }); }}
+                                    onKeyDown={(event) => {
+                                        event.stopPropagation();
+                                        if (event.key !== "Enter" && event.key !== "Escape") return;
+                                        event.preventDefault();
+                                        if (event.key === "Enter" && timeInput.trim()) seekVideo(Number(timeInput));
+                                        setTimeInput(null);
+                                        videoRef.current?.focus({ preventScroll: true });
+                                    }}
+                                    className="pointer-events-auto w-20 rounded bg-white/15 px-1 text-white outline-none"
+                                />
+                            )}
                             <span>{formatPreviewTime(videoDuration)}</span>
                         </div>
                         <input
@@ -5444,6 +5576,21 @@ function FullscreenPreview({ src, alt, isVideo, isPanorama, proxyGeneratedPanora
                                 </div>
                             </div>
                             <div className="flex items-center gap-1">
+                                {onSeamPreview ? (
+                                    <button type="button" aria-label="接缝预览" title="接缝预览：从上一段结尾前 2 秒开始连播" onPointerDown={(event) => event.preventDefault()} onClick={onSeamPreview} className={VIDEO_PREVIEW_CONTROL_CLASS}>
+                                        <Link2 className="size-5" />
+                                    </button>
+                                ) : null}
+                                {onContinueFrame ? (
+                                    <button type="button" aria-label="从当前帧续写" title="从当前帧续写" onPointerDown={(event) => event.preventDefault()} onClick={() => pausedVideoTime(onContinueFrame)} className={VIDEO_PREVIEW_CONTROL_CLASS}>
+                                        <Clapperboard className="size-5" />
+                                    </button>
+                                ) : null}
+                                {onCaptureFrame ? (
+                                    <button type="button" aria-label="截取当前帧" title="截取当前帧（C）" onPointerDown={(event) => event.preventDefault()} onClick={() => pausedVideoTime(onCaptureFrame)} className={VIDEO_PREVIEW_CONTROL_CLASS}>
+                                        <Camera className="size-5" />
+                                    </button>
+                                ) : null}
                                 <button type="button" aria-label="下载视频" onPointerDown={(event) => event.preventDefault()} onClick={onDownload} className={VIDEO_PREVIEW_CONTROL_CLASS}>
                                     <Download className="size-5" />
                                 </button>
@@ -5684,6 +5831,24 @@ function audioExtension(mimeType?: string) {
     if (mimeType?.includes("flac")) return "flac";
     if (mimeType?.includes("pcm")) return "pcm";
     return "mp3";
+}
+
+function videoMediaKey(node: CanvasNodeData) {
+    const content = node.metadata?.content || "";
+    return node.metadata?.storageKey || (content.startsWith("data:") ? "" : content);
+}
+
+function previousVideoNode(video: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const frameIds = [video.metadata?.firstFrameNodeId, ...connections.filter((connection) => connection.toNodeId === video.id).map((connection) => connection.fromNodeId)];
+    for (const frameId of frameIds) {
+        const frame = frameId ? nodes.find((node) => node.id === frameId) : undefined;
+        const source = frame?.metadata?.frameSourceNodeId ? nodes.find((node) => node.id === frame.metadata?.frameSourceNodeId) : undefined;
+        if (source && source.id !== video.id && source.type === CanvasNodeType.Video && source.metadata?.content && videoMediaKey(source) === frame?.metadata?.frameSourceMedia) return source;
+    }
+}
+
+function nextVideoNode(video: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    return nodes.find((node) => node.type === CanvasNodeType.Video && node.metadata?.content && previousVideoNode(node, nodes, connections)?.id === video.id);
 }
 
 function imageMetadata(image: UploadedImage): CanvasNodeMetadata {
