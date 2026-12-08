@@ -54,7 +54,7 @@ async function captureFrameDirect(source: string, position: VideoFramePosition, 
         if (position === "current" && (!Number.isFinite(currentTime) || currentTime < 0 || currentTime > video.duration)) throw new RangeError(`截帧时间须在 0 到 ${video.duration} 秒之间，收到 ${currentTime} 秒`);
         const endTime = Math.max(0, video.duration - 0.001);
         const targetTime = position === "first" ? 0 : position === "last" ? endTime : Math.min(currentTime, endTime);
-        let resultTime = position === "current" ? currentTime : targetTime;
+        let resultTime = targetTime;
 
         const candidates = pickClearest ? buildCandidateTimes(position, targetTime, endTime) : [];
         if (candidates.length > 1) {
@@ -81,8 +81,17 @@ async function captureFrameDirect(source: string, position: VideoFramePosition, 
 }
 
 function buildCandidateTimes(position: VideoFramePosition, targetTime: number, endTime: number) {
-    const start = position === "first" ? 0 : position === "last" ? Math.max(0, endTime - CLEAREST_WINDOW_SECONDS) : Math.max(0, targetTime - CLEAREST_WINDOW_SECONDS / 2);
-    const end = position === "first" ? Math.min(endTime, CLEAREST_WINDOW_SECONDS) : position === "last" ? endTime : Math.min(endTime, targetTime + CLEAREST_WINDOW_SECONDS / 2);
+    if (position === "current") {
+        const times: number[] = [];
+        const half = Math.floor(CLEAREST_WINDOW_SECONDS / 2 / CLEAREST_STEP_SECONDS);
+        for (let i = -half; i <= half; i++) {
+            const clamped = i === 0 ? targetTime : Math.max(0, Math.min(endTime, Math.round((targetTime + i * CLEAREST_STEP_SECONDS) * 1000) / 1000));
+            if (times.every((time) => Math.abs(time - clamped) > 1e-6)) times.push(clamped);
+        }
+        return times;
+    }
+    const start = position === "first" ? 0 : Math.max(0, endTime - CLEAREST_WINDOW_SECONDS);
+    const end = position === "first" ? Math.min(endTime, CLEAREST_WINDOW_SECONDS) : endTime;
     const times: number[] = [];
     for (let i = 0; i < CLEAREST_MAX_CANDIDATES; i++) {
         const next = Math.round((start + i * CLEAREST_STEP_SECONDS) * 1000) / 1000;

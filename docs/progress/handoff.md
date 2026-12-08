@@ -65,24 +65,24 @@ Skill：系统 Skill 文本在 `canvas/agent/skills/*.ts`，`core.ts` 是总规�
   - `skills/core.ts`、`skills/video-extension.ts`：工具说明，并写明它与视频分析工具的分工。
 - Agent Skill 已补充按画面找帧流程。先用对应模式的分析工具粗定位，再缩小时间范围细看。按观察到的近似时间调用 `save_video_frame`，短动作或多个候选可让用户挑选。分析不可用时提示用户指定时间或选择首尾帧。API 模式的 `canvas-agent-runtime.ts` 同步补充引导，沿用现有工具与执行逻辑。
 - 手动截帧新增两个入口，共用 `canvas-client-page.tsx` 的 `captureVideoNodeFrame`。视频节点悬停工具栏的相机按钮读取节点播放器的时间，截完选中新图片并打开编辑面板。全屏视频预览中的相机按钮先暂停再读取预览播放器的时间，节点在来源视频右侧避开已有节点并连回来源。预览保持打开，可连续截帧，无需进入图片编辑面板。手动截取当前帧统一命名为“视频标题 Xs 截帧”。
-- 手动截帧通过 `resolveMediaUrl` 读取媒体，首帧和尾帧无需获取画布播放器时间。执行函数接受仅有 `storageKey` 的来源，悬停、右键和预览入口当前仍依赖 `metadata.content`，仅有 `storageKey` 时的入口可用性待确认。同一时间只允许一次手动截帧，进行中再点会提示稍候；截帧返回时来源视频已删除，则删除已上传的图片，不创建节点。手动路径仍未像 `save_video_frame` 那样拦截生成中或失败的视频。原生全屏下 antd 提示可能被遮住，看不到截帧结果。
+- 手动截帧通过 `resolveMediaUrl` 读取媒体，首帧和尾帧无需获取画布播放器时间。执行函数接受仅有 `storageKey` 的来源，悬停、右键和预览入口当前仍依赖 `metadata.content`，仅有 `storageKey` 时的入口可用性待确认。同一时间只允许一次手动截帧，进行中再点会提示稍候；入口会拦截生成中、停止中、已停止和失败状态的视频，并在上传前后校验来源视频未删除、媒体与状态未变化，若上传后失效则删除已上传的图片、不创建节点，标题取来源视频当前标题。原生全屏下 antd 提示可能被遮住，看不到截帧结果。
 - Agent 通过 `get_generation_config.videoFrameReferences` 判断首尾帧能力。`generate_video` 绑定的图片必须在 `sourceNodeIds`，成功结果回传已绑定的 `firstFrameNodeId` 和 `lastFrameNodeId`。`save_video_frame` 可在目标时间附近挑选清晰帧，按秒指定时图片标题和结果的 `timeSeconds` 都取截帧函数返回的时间。默认仍用硬切，同机位续接和两段间过渡可绑定首尾帧。`skills/video.ts` 的续写规则与续写 Skill 一致，仅在把视频节点作为生成参考时要求模型支持视频参考。
 - 手动续写可从右键菜单用尾帧开始，也可从全屏预览用当前帧开始。两者都会创建视频草稿并打开编辑面板，由用户填写提示词后发起生成。模型支持时绑定首帧，否则将截图作为参考图。
 - 截帧图片在 metadata 中保存 `frameSourceNodeId`、`frameSourceTime` 和 `frameSourceMedia`。媒体标识优先取视频的 `storageKey`，其次取 `content`，跳过 `data:` 地址。图片悬停工具栏的“来源”按钮提示为“回到来源视频”，打开原视频并定位到截帧时刻。
-- 接缝预览先查当前视频绑定的首帧，再查连入当前视频的上游截图。截图来自另一段视频且来源媒体标识仍一致时，即可作为上一段，硬切续写的参考图也适用。连播从上一段结尾前 2 秒开始，然后播放本段及后续续写。全屏预览点击时间可输入秒数，悬停时间可见步进和截帧快捷键。可用的按钮从左到右依次为接缝预览、从当前帧续写、截取当前帧、下载和全屏。
+- 接缝预览先查当前视频绑定的首帧，再查连入当前视频的非尾帧（排除 `lastFrameNodeId`）上游截图。截图来自另一段视频且来源媒体标识仍一致时，即可作为上一段，硬切续写的参考图也适用。连播从上一段结尾前 2 秒开始，然后播放本段及后续续写；连播结束、关闭或切换预览节点时清空 `previewPlayback`，相邻视频共用同一 `src` 时也能正常跳转与连播。全屏预览点击时间可输入秒数，悬停时间可见步进和截帧快捷键。可用的按钮从左到右依次为接缝预览、从当前帧续写、截取当前帧、下载和全屏。
 - 溯源和接缝预览的已知限制是按媒体标识判断替换。来源视频上传到云存储导致 `storageKey` 变化，或无 `storageKey` 时远程地址被刷新，都会让旧截图与当前媒体不匹配。“回到来源视频”会提示视频已被替换，接缝预览会跳过该来源。两个仅用 `data:` 地址的来源都没有可比较的媒体标识，无法据此发现替换。
-- 指定时间恰好等于视频时长且未开启清晰帧挑选时，截帧函数在结尾前最多 1 毫秒取画面，返回时间仍为所请求的时长。
+- 指定时间恰好等于视频时长且未开启清晰帧挑选时，截帧函数返回用于取帧的末端时间，通常为时长减 1 毫秒。
 - 上述变更的手测清单见 `docs/progress/pending-test.md`，版本概要见 `CHANGELOG.md` 的 `Unreleased`。
-- 本地旧分支 `feat/agent-video-frames`（`85c06d3`、`ea08fd0`，未推送）已被本分支取代。它的另一个功能“引用视频时自动均匀抽帧给模型看”与上游视频分析重叠，已放弃，没有移植。
-- 旧分支上还有两处未移植、待决定的改动：
+- 原旧分支 `feat/agent-video-frames`（历史提交 `85c06d3`、`ea08fd0`，未推送）已被本分支取代并重置指向最新提交。其中“引用视频时自动均匀抽帧给模型看”与上游视频分析重叠，已放弃，没有移植。
+- 历史提交 `85c06d3` 上还有两处未移植、待决定的改动：
   - `canvas-agent/index.mjs` 的 `findSession`：未指定 `CANVAS_AGENT_CLIENT_ID` 时，从“连接多个画布即报错”改为“取最后连接的画布”。如果要保留，需同步改 `canvas-agent/README.md` 的对应说明。
   - `GET /debug`（需 Token），列出当前连接会话。只用于调试。
-- 已知未修的既有问题：API 模式下点停止时，正在执行的工具抛出的中断错误会被 `canvas-client-page.tsx` 的工具执行异常处理记成 `tool_error`，并在本轮写入会话记录（`canvas-agent-runtime.ts` 的 `executeActions` 之后没有立即检查中断）。所有工具都受影响，不是本分支引入的。
+- 已修的既有问题：API 模式下点停止时，`canvas-client-page.tsx` 的工具异常捕获会重新抛出已中断的请求，`canvas-agent-runtime.ts` 在 `executeActions` 的异常捕获及返回后会立即检查 `signal.aborted`，不再把中断写成 `tool_error` / `tool_execution_failed` 污染会话记录。
 
 ## 接手后建议的下一步
 
 1. 跑语法检查和构建。
 2. 按 `pending-test.md` 实测 API 和 Codex 的截帧、找帧与首尾帧绑定，并回归手动续写、截图溯源与全屏预览。
-3. 决定 `findSession` 的新行为和 `/debug` 是否需要，需要的话从旧分支单独移植，并同步 `canvas-agent/README.md`。
+3. 决定历史提交 `85c06d3` 中 `findSession` 的新行为和 `/debug` 是否需要，需要的话单独移植，并同步 `canvas-agent/README.md`。
 4. 测试通过后，按 `AGENTS.md` 的文档流程更新 `docs/overview/features.md` 与 `CHANGELOG.md`，再提交。
-5. 确认不再需要后，删除旧分支 `feat/agent-video-frames`。
+5. 确认不再需要双分支后，删除本地 `feat/agent-video-frames`。

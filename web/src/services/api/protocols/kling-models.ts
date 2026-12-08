@@ -42,7 +42,7 @@ export function isKIEKlingV3Config(config: AiConfig, modelName: string) {
 }
 
 export function supportsConfigVideoFrameReferences(config: AiConfig, modelName: string) {
-    return !isAPIMartKlingV3Config(config, modelName) && !isKIEKlingV3Config(config, modelName) && supportsVideoFrameReferences(modelName, channelProtocolForConfig({ ...config, model: modelName }));
+    return !isAPIMartKlingV3Config(config, modelName) && !isKIEKlingV3Config(config, modelName) && supportsVideoFrameReferences(modelName, channelProtocolForConfig({ ...config, model: modelName, videoModel: modelName }));
 }
 
 export function kieKlingOmniVariant(config: AiConfig, modelName: string) {

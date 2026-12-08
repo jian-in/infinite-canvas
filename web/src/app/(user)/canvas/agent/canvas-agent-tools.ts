@@ -195,7 +195,7 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
             seconds: { type: "integer", minimum: -1, maximum: 30, description: "本次视频任务的总时长（秒），不是每个内部镜头的时长。按 videoDuration 的合法范围或离散值填写已确认时长；仅省略时使用当前 videoSeconds 默认值，不得把默认值当成上限。-1 仅用于支持智能时长的模型。" },
             generateAudio: { type: "boolean", description: "仅在用户明确要求本次启用视频音频或将整个视频静音时传入。其余情况省略，沿用全局视频音频设置。无背景音乐和无字幕要求写入 prompt。" },
             firstFrameNodeId: { type: "string", description: "绑定为首帧的图片节点 ID，必须同时放进 sourceNodeIds。仅在 get_generation_config 的 videoFrameReferences 为 true 时可用，不支持时直接报错，不会降级为参考图。只在用户要求无缝或同机位接上、或生成衔接视频时传入。" },
-            lastFrameNodeId: { type: "string", description: "绑定为尾帧的图片节点 ID，要求同 firstFrameNodeId。" },
+            lastFrameNodeId: { type: "string", description: "绑定为尾帧的图片节点 ID，要求同 firstFrameNodeId。部分模型（如 CogVideoX-3）使用尾帧时也要求绑定首帧。" },
         },
         ["prompt", "sourceNodeIds"],
     ),

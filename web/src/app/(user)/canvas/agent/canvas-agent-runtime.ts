@@ -292,6 +292,7 @@ export async function runCanvasAgent(input: RunCanvasAgentInput): Promise<RunCan
         }
 
         const results = await executeActions(actions, state, input.executeAction, input.signal, input.onEvent);
+        throwIfAborted(input.signal);
         if (canvasActions.length || results.items.some(({ action, result }) => action.name === "present_choices" && result.ok)) {
             expectedAction = false;
             protocolError = undefined;
@@ -350,6 +351,7 @@ export async function executeActions(
             else state = applyTaskResult(state, result);
             return { action, result };
         } catch (error) {
+            throwIfAborted(signal);
             return {
                 action,
                 result: {

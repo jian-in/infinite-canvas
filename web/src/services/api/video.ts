@@ -596,6 +596,7 @@ async function miniMaxReferenceValue(value: Promise<string | File>) {
 
 async function createCogVideoX3RequestBody(config: AiConfig, model: string, prompt: string, input: Required<VideoReferenceInput>) {
     if (input.videoReferences.length || input.audioReferences.length) throw new VideoRequestError("CogVideoX-3 不支持参考视频或参考音频");
+    if (input.lastFrame && !input.firstFrame) throw new VideoRequestError("CogVideoX-3 使用尾帧时，请先添加首帧图片");
     const frames = [input.firstFrame, input.lastFrame].filter((frame): frame is ReferenceImage => Boolean(frame));
     const references = (frames.length ? frames : input.references).slice(0, 2);
     const imageUrls = await Promise.all(references.map(imageToDataUrl));
