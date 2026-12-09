@@ -10,6 +10,8 @@ const CLEAREST_WINDOW_SECONDS = 0.5;
 const CLEAREST_STEP_SECONDS = 0.1;
 const CLEAREST_MAX_CANDIDATES = 6;
 const CLEAREST_PROBE_MAX_WIDTH = 256;
+const CAPTURE_TIMEOUT_MS = 30_000;
+const DOWNLOAD_TIMEOUT_MS = 300_000;
 
 export async function captureVideoFrame(
     source: string,
@@ -19,21 +21,27 @@ export async function captureVideoFrame(
     options?: { pickClearest?: boolean },
 ): Promise<CapturedVideoFrame> {
     if (!source) throw new Error("视频没有可读取的媒体来源");
-    const lifetime = AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]);
-    lifetime.throwIfAborted();
+    signal?.throwIfAborted();
     const pickClearest = Boolean(options?.pickClearest);
+    const withTimeout = (ms: number) => AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]);
+    const capture = (url: string) => captureFrameDirect(url, position, currentTime, withTimeout(CAPTURE_TIMEOUT_MS), pickClearest);
     try {
-        return await captureFrameDirect(source, position, currentTime, lifetime, pickClearest);
-    } catch (error) {
-        lifetime.throwIfAborted();
-        if (error instanceof RangeError || getProxyUrl(source) === source) throw error;
-
-        const localUrl = URL.createObjectURL(await downloadRemoteMedia(source, { signal: lifetime }));
         try {
-            return await captureFrameDirect(localUrl, position, currentTime, lifetime, pickClearest);
-        } finally {
-            URL.revokeObjectURL(localUrl);
+            return await capture(source);
+        } catch (error) {
+            signal?.throwIfAborted();
+            if (error instanceof RangeError || getProxyUrl(source) === source) throw error;
+
+            const localUrl = URL.createObjectURL(await downloadRemoteMedia(source, { signal: withTimeout(DOWNLOAD_TIMEOUT_MS) }));
+            try {
+                return await capture(localUrl);
+            } finally {
+                URL.revokeObjectURL(localUrl);
+            }
         }
+    } catch (error) {
+        if (!signal?.aborted && error instanceof DOMException && error.name === "TimeoutError") throw new Error("读取视频画面超时");
+        throw error;
     }
 }
 

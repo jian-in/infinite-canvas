@@ -5891,7 +5891,7 @@ function audioExtension(mimeType?: string) {
 
 function videoMediaKey(node: CanvasNodeData) {
     const content = node.metadata?.content || "";
-    return node.metadata?.storageKey || (content.startsWith("data:") ? "" : content);
+    return node.metadata?.storageKey || (content.startsWith("data:") ? `data:${content.length}:${content.slice(-64)}` : content);
 }
 
 function previousVideoNode(video: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
