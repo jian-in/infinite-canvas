@@ -649,7 +649,7 @@ export default function VideoPage() {
             }
         }
         const magi2 = modelKey(modelValue) === "magi-2" && videoChannelProtocol(configValue, modelValue) === "apimart";
-        if (!magi2 && !(modelKey(modelValue) === "apimart-zoe" && channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "apimart") && !kling && !SEEDANCE_25_FLASH.test(modelKey(modelValue)) && !isAutoDLConfig(configValue, modelValue) && !isMiniMaxH3Config(configValue, modelValue) && !isAgnesVideoV25Model(modelValue)) {
+        if (!magi2 && !(modelKey(modelValue) === "apimart-zoe" && channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "apimart") && !kling && !SEEDANCE_25_FLASH.test(modelKey(modelValue)) && !isAutoDLConfig(configValue, modelValue) && !isMiniMaxH3Config(configValue, modelValue) && videoChannelProtocol(configValue, modelValue) !== "ucloud" && !isAgnesVideoV25Model(modelValue)) {
             const limits = channelProtocolForConfig({ ...configValue, model: modelValue, videoModel: modelValue }) === "ark" && (modelKey(modelValue).includes("seedance-2-5") || modelKey(modelValue).includes("seedance2-5")) ? ARK_SEEDANCE_REFERENCE_LIMITS : SEEDANCE_REFERENCE_LIMITS;
             const videoReferenceError = seedanceVideoReferenceError(videoReferenceItems, limits);
             if (videoReferenceError) {
@@ -1597,7 +1597,7 @@ function WorkbenchPanel({
 
     if (layout === "bottom") {
         return (
-            <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-5 sm:bottom-7 sm:px-10 lg:px-16">
+            <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-5 sm:bottom-7 sm:px-10 md:left-[var(--app-sidebar-width,12rem)] lg:px-16">
                 <div className="pointer-events-auto w-full max-w-5xl rounded-[24px] bg-white/65 p-4 shadow-[0_32px_100px_rgba(15,23,42,.22),0_10px_34px_rgba(15,23,42,.10)] ring-1 ring-white/50 backdrop-blur-2xl dark:bg-stone-950/60 dark:ring-white/10 dark:shadow-[0_34px_110px_rgba(0,0,0,.58)]">
                     <div className="flex flex-col gap-3">
                         <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">

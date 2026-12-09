@@ -60,6 +60,9 @@ export type AiConfig = {
     miniMaxTtsVoice: string;
     miniMaxTtsFormat: string;
     miniMaxTtsSpeed: string;
+    ucloudTtsVoice: string;
+    ucloudTtsLanguage: string;
+    ucloudTtsSpeed: string;
     videoSeconds: string;
     videoMode: string;
     videoNegativePrompt: string;
@@ -139,6 +142,9 @@ export const defaultConfig: AiConfig = {
     miniMaxTtsVoice: "female-yujie",
     miniMaxTtsFormat: "mp3",
     miniMaxTtsSpeed: "1",
+    ucloudTtsVoice: "",
+    ucloudTtsLanguage: "ZH",
+    ucloudTtsSpeed: "1",
     videoSeconds: "6",
     videoMode: "std",
     videoNegativePrompt: "",
@@ -265,6 +271,7 @@ function isVideoModelName(model: string) {
         (value.includes("minimax-h3") && !miniMaxImageModels.some((name) => name.toLowerCase() === value)) ||
         value.includes("skyreels") ||
         value.includes("happyhorse") ||
+        value.includes("happywan") ||
         value.includes("runway") ||
         value.includes("aleph") ||
         value.includes("vidu") ||
@@ -466,6 +473,9 @@ export const useConfigStore = create<ConfigStore>()(
                         glmTtsFormat: config.glmTtsFormat || defaultConfig.glmTtsFormat,
                         glmTtsSpeed: config.glmTtsSpeed || defaultConfig.glmTtsSpeed,
                         geminiTtsVoice: config.geminiTtsVoice || defaultConfig.geminiTtsVoice,
+                        ucloudTtsVoice: config.ucloudTtsVoice || defaultConfig.ucloudTtsVoice,
+                        ucloudTtsLanguage: config.ucloudTtsLanguage || defaultConfig.ucloudTtsLanguage,
+                        ucloudTtsSpeed: config.ucloudTtsSpeed || defaultConfig.ucloudTtsSpeed,
                         systemPrompts: { ...defaultConfig.systemPrompts, ...(config.systemPrompts || {}) },
                         audioInstructions: config.audioInstructions || "",
                         videoSeconds: config.videoSeconds || "6",
