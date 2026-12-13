@@ -345,19 +345,19 @@ async function startMcp() {
             return { isError: true, content: [{ type: "text", text: error.message }] };
         }
     });
-    let retry;
-    let closed = false;
     async function announceTools() {
         try {
             const tools = await request(toolsPath);
             if (!tools.length) throw new Error("等待画布连接");
-            if (!closed) await server.notification({ method: "notifications/tools/list_changed" });
+            await server.notification({ method: "notifications/tools/list_changed" });
         } catch {
-            if (!closed) retry = setTimeout(announceTools, 2000);
+            setTimeout(announceTools, 2000);
         }
     }
     server.oninitialized = () => { void announceTools(); };
-    server.onclose = () => { closed = true; clearTimeout(retry); };
+    server.onclose = () => process.exit();
+    // SDK 不处理 stdin 关闭；不在这里退出的话，没连上画布时的重试会让进程一直留在后台
+    process.stdin.once("end", () => server.close());
     await server.connect(new StdioServerTransport());
 }
 
